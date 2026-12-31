@@ -36,7 +36,7 @@ pub struct Fit {
     pub loss: f64,
 }
 impl Controls {
-    fn check(self) -> Result<()> {
+    pub(crate) fn check(self) -> Result<()> {
         require(
             self.tolerance.is_finite()
                 && self.tolerance > 0.
@@ -125,7 +125,7 @@ impl Game {
         Ok(p)
     }
     // Evaluate every payoff basis and the entropy intercept simultaneously.
-    fn basis(&self, p: &[f64], c: Controls) -> Result<Vec<f64>> {
+    pub(crate) fn basis(&self, p: &[f64], c: Controls) -> Result<Vec<f64>> {
         let n = self.actions.len();
         let d = self.k + 1;
         let w = self.width();
@@ -148,6 +148,43 @@ impl Game {
                     }
                 }
             }
+        }
+        // Small games share the same transition operator across all payoff bases.
+        let direct = self.states <= 128;
+        if direct {
+            use nalgebra::DMatrix;
+            let mut lhs = DMatrix::<f64>::identity(self.states, self.states);
+            let mut rhs = DMatrix::<f64>::zeros(self.states, n * d);
+            for (r, row) in self.transitions.iter().enumerate() {
+                let s = r / self.profiles();
+                let mut j = r % self.profiles();
+                let mut off = s * w;
+                let mut prob = 1.;
+                for (i, &a) in self.actions.iter().enumerate() {
+                    let z = p[off + j % a];
+                    if r.is_multiple_of(self.profiles()) {
+                        for &pi in &p[off..off + a] {
+                            if pi > 0. {
+                                rhs[(s, i * d + self.k)] -= self.scale * pi * pi.ln();
+                            }
+                        }
+                    }
+                    prob *= z;
+                    j /= a;
+                    off += a;
+                }
+                for &(t, pt) in row {
+                    lhs[(s, t)] -= self.discount * prob * pt;
+                }
+                for i in 0..n {
+                    for h in 0..self.k {
+                        rhs[(s, i * d + h)] += prob * self.features[(r * n + i) * self.k + h];
+                    }
+                }
+            }
+            let solution = lhs.lu().solve(&rhs).ok_or("singular policy system")?;
+            v.copy_from_slice(solution.transpose().as_slice());
+            require(finite(&v))?;
         }
         for _ in 0..c.max_iterations {
             // Keep the small problems serial to avoid spawning per Bellman step.
@@ -200,7 +237,13 @@ impl Game {
                 }
             }
             require(finite(&next) && finite(&q))?;
-            if distance(&next, &v) <= c.tolerance * (1. - self.discount) {
+            let residual = distance(&next, &v);
+            let roundoff = if direct {
+                64. * f64::EPSILON * v.iter().fold(1_f64, |m, x| m.max(x.abs()))
+            } else {
+                0.
+            };
+            if residual <= (c.tolerance * (1. - self.discount)).max(roundoff) {
                 return Ok(q);
             }
             std::mem::swap(&mut v, &mut next);
@@ -242,13 +285,22 @@ impl Game {
             let mut max = f64::NEG_INFINITY;
             for (j, x) in row.iter_mut().enumerate() {
                 let base = (off + j) * (self.k + 1);
-                *x = (dot(b, &q[base..base + self.k]) + q[base + self.k]) / self.scale;
+                *x = dot(b, &q[base..base + self.k]) + q[base + self.k];
+                require(x.is_finite())?;
                 max = max.max(*x)
             }
-            let logsum = row.iter().map(|x| (x - max).exp()).sum::<f64>().ln();
-            *value = (max + logsum) * self.scale;
+            for x in row.iter_mut() {
+                let gap = *x - max;
+                *x = if gap.is_finite() {
+                    gap / self.scale
+                } else {
+                    *x / self.scale - max / self.scale
+                };
+            }
+            let logsum = row.iter().map(|x| x.exp()).sum::<f64>().ln();
+            *value = max + logsum * self.scale;
             for (j, x) in row.iter_mut().enumerate() {
-                let lp = (*x - max) - logsum;
+                let lp = *x - logsum;
                 if let Some(y) = counts {
                     if y[off + j] > 0. {
                         loss -= y[off + j] * lp
@@ -305,18 +357,20 @@ impl Game {
         let mut losses = vec![0.; grid.len() / self.k];
         for iterations in 1..=c.max_iterations {
             let q = self.basis(&p, c)?;
-            parallel(&mut losses, c.threads, |base, chunk| {
-                let mut prob = vec![0.; p.len()];
-                let mut val = vec![0.; v.len()];
-                for (x, b) in chunk
-                    .iter_mut()
-                    .zip(grid[base * self.k..].chunks_exact(self.k))
-                {
-                    *x = self
-                        .response(&q, b, &mut prob, &mut val, counts)
-                        .unwrap_or(f64::INFINITY)
-                }
-            });
+            if losses.len() > 1 {
+                parallel(&mut losses, c.threads, |base, chunk| {
+                    let mut prob = vec![0.; p.len()];
+                    let mut val = vec![0.; v.len()];
+                    for (x, b) in chunk
+                        .iter_mut()
+                        .zip(grid[base * self.k..].chunks_exact(self.k))
+                    {
+                        *x = self
+                            .response(&q, b, &mut prob, &mut val, counts)
+                            .unwrap_or(f64::INFINITY)
+                    }
+                });
+            }
             let j = minimum(&losses)? * self.k;
             let b = &grid[j..j + self.k];
             let loss = self.response(&q, b, &mut br, &mut v, counts)?;

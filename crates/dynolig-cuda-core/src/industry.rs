@@ -265,6 +265,15 @@ impl Ladder<'_> {
                         }
                     }
                 }
+                row.sort_unstable_by_key(|x| x.0);
+                row.dedup_by(|a, b| {
+                    if a.0 == b.0 {
+                        b.1 += a.1;
+                        true
+                    } else {
+                        false
+                    }
+                });
                 transitions.push(row)
             }
         }

@@ -6,6 +6,7 @@ license = "MIT"
 repository = "https://github.com/deluair/dynolig-cuda"
 
 [dependencies]
+serde_json = "1"
 dynolig-cuda-core = { path = "../dynolig-cuda-core" }
 
 [[bin]]
@@ -15,3 +16,6 @@ path = "src/main.rs"
 [[bin]]
 name = "kernel"
 path = "../../benchmarks/kernel.rs"
+
+[features]
+opencl = ["dynolig-cuda-core/opencl"]

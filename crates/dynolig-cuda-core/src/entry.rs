@@ -83,10 +83,16 @@ impl Market<'_> {
         hi: &mut [f64],
     ) -> Result<()> {
         let n = self.firms;
-        for (v, x) in profits.iter_mut().zip(self.features.chunks_exact(b.len())) {
-            *v = dot(x, b)
+        for (j, (v, x)) in profits
+            .iter_mut()
+            .zip(self.features.chunks_exact(b.len()))
+            .enumerate()
+        {
+            if (j / n) & (1 << (j % n)) == 0 {
+                *v = dot(x, b);
+                require(v.is_finite())?;
+            }
         }
-        require(finite(profits))?;
         lo.fill(0.);
         hi.fill(0.);
         for shock in self.shocks.chunks_exact(n) {
@@ -173,6 +179,7 @@ pub fn sweep(markets: &[Market], grid: &[f64], k: usize, threads: usize) -> Resu
 /// Invert the scaled criterion using a supplied critical value.
 pub fn region(loss: &[f64], scale: f64, critical: f64) -> Result<Vec<usize>> {
     require(scale.is_finite() && scale > 0. && critical.is_finite() && critical >= 0.)?;
+    require(loss.iter().all(|&v| v.is_finite() || v == f64::INFINITY))?;
     let best = loss[minimum(loss)?];
     Ok(loss
         .iter()
@@ -224,7 +231,7 @@ pub fn likelihood(
     let mut out = vec![0.; grid.len() / k];
     parallel(&mut out, threads, |start, chunk| {
         let mut profit = vec![0.; max_n];
-        let mut indices = profit.clone();
+
         for (loss, b) in chunk.iter_mut().zip(grid[start * k..].chunks_exact(k)) {
             for m in markets {
                 let n = m.features.len() / k;
@@ -242,22 +249,23 @@ pub fn likelihood(
                     CountModel::Ranked { shocks, cost } => {
                         let mut matches = 0;
                         for draw in shocks.chunks_exact(n) {
+                            let (mut lower, mut upper) = (0, 0);
                             for i in 0..n {
-                                indices[i] = profit[i] + draw[i]
+                                let index = profit[i] + draw[i];
+                                if !index.is_finite() {
+                                    *loss = f64::INFINITY;
+                                    break;
+                                }
+                                lower += usize::from(m.count > 0 && index >= cost[m.count - 1]);
+                                upper += usize::from(m.count < n && index >= cost[m.count]);
                             }
-                            indices[..n].sort_unstable_by(f64::total_cmp);
-                            let count = indices[..n]
-                                .iter()
-                                .rev()
-                                .zip(cost.iter())
-                                .take_while(|(x, c)| x >= c)
-                                .count();
-                            if count == m.count {
-                                matches += 1
-                            }
+                            matches += usize::from(lower >= m.count && upper <= m.count);
                         }
                         *loss -= (matches as f64 / (shocks.len() / n) as f64).ln();
                     }
+                }
+                if !loss.is_finite() {
+                    break;
                 }
             }
         }
@@ -287,14 +295,103 @@ pub fn subsample_critical(
     )?;
     let mut stats = Vec::new();
     for row in sweeps.chunks_exact(width) {
+        require(row.iter().all(|&v| v.is_finite() || v == f64::INFINITY))?;
         let best = row[minimum(row)?];
         let mut sup = 0f64;
         for &i in pilot {
             require(row[i].is_finite())?;
             sup = sup.max(scale * (row[i] - best))
         }
+        require(sup.is_finite())?;
         stats.push(sup)
     }
     stats.sort_unstable_by(f64::total_cmp);
     Ok(stats[(coverage * stats.len() as f64).ceil() as usize - 1])
+}
+
+/// Enumerate candidate/draw pairs on an OpenCL GPU. Host reduction follows CPU order.
+#[cfg(any(target_os = "macos", feature = "opencl"))]
+pub fn sweep_gpu(markets: &[Market], grid: &[f64], k: usize) -> Result<Vec<f64>> {
+    unsafe extern "C" {
+        fn dynolig_bounds(
+            source: *const std::ffi::c_char,
+            profit: *const u64,
+            cutoff: *const u64,
+            counts: *mut u32,
+            firms: u32,
+            draws: u32,
+            candidates: usize,
+        ) -> i32;
+    }
+    fn key(v: f64) -> u64 {
+        if v < 0. {
+            !v.to_bits()
+        } else {
+            v.abs().to_bits() | (1 << 63)
+        }
+    }
+    require(
+        !markets.is_empty()
+            && k > 0
+            && !grid.is_empty()
+            && grid.len().is_multiple_of(k)
+            && finite(grid),
+    )?;
+    let mut out = vec![0.; grid.len() / k];
+    for market in markets {
+        let m = market.check(k)?;
+        let n = market.firms;
+        let draws = market.shocks.len() / n;
+        require(n <= 10 && draws <= u32::MAX as usize)?;
+        let cutoff = market.shocks.iter().map(|v| key(-v)).collect::<Vec<_>>();
+        let batch = (1_048_576 / (m * n)).min(out.len());
+        let mut profits = vec![0; batch * m * n];
+        let mut counts = vec![0; batch * (2 * m + 1)];
+        for (chunk, losses) in out.chunks_mut(batch).enumerate() {
+            counts.fill(0);
+            for (j, row) in profits
+                .chunks_exact_mut(m * n)
+                .take(losses.len())
+                .enumerate()
+            {
+                let start = (chunk * batch + j) * k;
+                for (idx, x) in market.features.chunks_exact(k).enumerate() {
+                    if (idx / n) & (1 << (idx % n)) == 0 {
+                        let v = dot(x, &grid[start..start + k]);
+                        require(v.is_finite())?;
+                        row[idx] = key(v);
+                    }
+                }
+            }
+            // SAFETY: buffers cover the entire candidate batch, all draws and all profile
+            // counts. The blocking read finishes before returning to the Rust caller.
+            let status = unsafe {
+                dynolig_bounds(
+                    concat!(include_str!("bounds.cl"), "\0").as_ptr().cast(),
+                    profits.as_ptr(),
+                    cutoff.as_ptr(),
+                    counts.as_mut_ptr(),
+                    n as u32,
+                    draws as u32,
+                    losses.len(),
+                )
+            };
+            if status != 0 {
+                return Err("OpenCL GPU enumeration failed");
+            }
+            for (loss, c) in losses.iter_mut().zip(counts.chunks_exact(2 * m + 1)) {
+                if c[2 * m] != 0 {
+                    *loss = f64::INFINITY;
+                    continue;
+                }
+                for (i, &y) in market.observed.iter().enumerate() {
+                    let d = (c[i] as f64 / draws as f64 - y)
+                        .max(y - c[m + i] as f64 / draws as f64)
+                        .max(0.);
+                    *loss += market.weight * d * d;
+                }
+            }
+        }
+    }
+    Ok(out)
 }

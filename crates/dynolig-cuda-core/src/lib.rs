@@ -45,4 +45,6 @@ pub fn minimum(values: &[f64]) -> Result<usize> {
         .map(|x| x.0)
         .ok_or("no finite criterion")
 }
+pub mod empirical;
 pub mod industry;
+pub mod inference;
