@@ -1,0 +1,17 @@
+[package]
+name = "dynolig-cuda-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/deluair/dynolig-cuda"
+
+[dependencies]
+dynolig-cuda-core = { path = "../dynolig-cuda-core" }
+
+[[bin]]
+name = "dynolig-cuda"
+path = "src/main.rs"
+
+[[bin]]
+name = "kernel"
+path = "../../benchmarks/kernel.rs"

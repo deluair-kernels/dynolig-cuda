@@ -1,0 +1,73 @@
+{
+  "utc": "2026-12-31T02:07:33.375292+00:00",
+  "platform": "macOS-27.3.1-arm64-arm-64bit-Mach-O",
+  "cpu": "Apple M5 Max",
+  "logical_cpus": 18,
+  "native_threads": 8,
+  "blas_thread_limit": 8,
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+  "c_flags": "-O3 -ffp-contract=off -pthread",
+  "python": "3.13.18",
+  "numpy": "2.6.0",
+  "scipy": "1.18.1",
+  "warmups": 1,
+  "runs": 9,
+  "kernel": "BBL sum of squared negative affine contrasts",
+  "contrasts": 16384,
+  "candidates": 2048,
+  "coefficients": 3,
+  "results": {
+    "rust": {
+      "seconds": [
+        0.002133667,
+        0.001929458,
+        0.001884833,
+        0.001886042,
+        0.001882459,
+        0.001873333,
+        0.001849583,
+        0.001846,
+        0.001837334
+      ],
+      "median_seconds": 0.001882459,
+      "checksum": 10927753.61649853,
+      "checksum_hex": "0x1.4d7d133ba5b20p+23",
+      "speedup_rust_over_backend": 1.0
+    },
+    "clang": {
+      "seconds": [
+        0.0028650000458583236,
+        0.00285499996971339,
+        0.0026920000091195107,
+        0.002575000049546361,
+        0.002586000016890466,
+        0.002548999967984855,
+        0.0025209999876096845,
+        0.0025240000104531646,
+        0.0025080000050365925
+      ],
+      "median_seconds": 0.002575000049546361,
+      "checksum": 10927753.61649853,
+      "checksum_hex": "0x1.4d7d133ba5b20p+23",
+      "speedup_rust_over_backend": 1.3678917041732972
+    },
+    "scipy": {
+      "seconds": [
+        0.04015720798633993,
+        0.029482749989256263,
+        0.029467708081938326,
+        0.02931441704276949,
+        0.02935962495394051,
+        0.02933104196563363,
+        0.029446917003951967,
+        0.029253415996208787,
+        0.029333541984669864
+      ],
+      "median_seconds": 0.02935962495394051,
+      "checksum": 10927753.61649853,
+      "checksum_hex": "0x1.4d7d133ba5b20p+23",
+      "speedup_rust_over_backend": 15.596421995879066
+    }
+  }
+}
